@@ -144,36 +144,6 @@
             },
             "promType": "GaugeValue",
             "cacheEntryTTL": 300
-        },        
-        {
-            "path": "data.lua",
-            "params": "page=usbOv",
-            "resultPath": "data.usbOverview.devices.*",
-            "resultKey": "partitions.0.totalStorageInBytes",
-            "promDesc": {
-                "fqName": "gateway_data_usb_storage_total",
-                "help": "total storage in bytes from data.lua?page=usbOv",
-                "varLabels": [
-                    "gateway", "deviceType", "deviceName"
-                ]
-            },
-            "promType": "GaugeValue",
-            "cacheEntryTTL": 300
-        },
-        {
-            "path": "data.lua",
-            "params": "page=usbOv",
-            "resultPath": "data.usbOverview.devices.*",
-            "resultKey": "partitions.0.usedStorageInBytes",
-            "promDesc": {
-                "fqName": "gateway_data_usb_storage_used",
-                "help": "used storage in bytes from data.lua?page=usbOv",
-                "varLabels": [
-                    "gateway", "deviceType", "deviceName"
-                ]
-            },
-            "promType": "GaugeValue",
-            "cacheEntryTTL": 300
         }        
     ]
 }
