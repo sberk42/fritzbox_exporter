@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/sberk42/fritzbox_exporter/internal/login"
 )
 
 // curl http://fritz.box:49000/igddesc.xml
@@ -49,6 +51,14 @@ type Root struct {
 	Password string
 	Device   Device              `xml:"device"`
 	Services map[string]*Service // Map of all services indexed by .ServiceType
+
+	auth *authState
+}
+
+// authState login state shared by all services of a FRITZ!Box
+type authState struct {
+	header  string // accepted Authorization header for reuse
+	backoff login.Backoff
 }
 
 // Device an UPNP device
@@ -290,9 +300,6 @@ func (a *Action) createCallHTTPRequest(actionArg *ActionArgument) (*http.Request
 	return req, nil
 }
 
-// store auth header for reuse
-var authHeader = ""
-
 // Call an action with argument if given
 func (a *Action) Call(actionArg *ActionArgument) (Result, error) {
 	req, err := a.createCallHTTPRequest(actionArg)
@@ -301,9 +308,11 @@ func (a *Action) Call(actionArg *ActionArgument) (Result, error) {
 		return nil, err
 	}
 
-	// reuse prior authHeader, to avoid unnecessary authentication
-	if authHeader != "" {
-		req.Header.Set("Authorization", authHeader)
+	root := a.service.Device.root
+
+	// reuse prior auth header, to avoid unnecessary authentication
+	if root.auth.header != "" {
+		req.Header.Set("Authorization", root.auth.header)
 	}
 
 	// first try call without auth header
@@ -317,9 +326,14 @@ func (a *Action) Call(actionArg *ActionArgument) (Result, error) {
 	if resp.StatusCode == http.StatusUnauthorized {
 		resp.Body.Close() // close now, since we make a new request below or fail
 
-		if wwwAuth != "" && a.service.Device.root.Username != "" && a.service.Device.root.Password != "" {
+		if wwwAuth != "" && root.Username != "" && root.Password != "" {
+			err = root.auth.backoff.Check()
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", a.Name, err)
+			}
+
 			// call failed, but we have a password so calculate header and try again
-			authHeader, err = a.getDigestAuthHeader(wwwAuth, a.service.Device.root.Username, a.service.Device.root.Password)
+			authHeader, err := a.getDigestAuthHeader(wwwAuth, root.Username, root.Password)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %s", a.Name, err.Error())
 			}
@@ -337,6 +351,17 @@ func (a *Action) Call(actionArg *ActionArgument) (Result, error) {
 				return nil, fmt.Errorf("%s: %s", a.Name, err.Error())
 			}
 
+			if resp.StatusCode == http.StatusUnauthorized {
+				resp.Body.Close()
+
+				err = errors.New("login rejected - check username and password")
+				root.auth.header = "" // do not send rejected credentials with the next call
+				root.auth.backoff.Rejected(err, 0)
+				return nil, fmt.Errorf("%s: %w", a.Name, err)
+			}
+
+			root.auth.header = authHeader
+			root.auth.backoff.Accepted()
 		} else {
 			return nil, fmt.Errorf("%s: Unauthorized, but no username and password given", a.Name)
 		}
@@ -510,10 +535,13 @@ func LoadServices(baseurl string, username string, password string, verifyTls bo
 		http.DefaultTransport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 
+	auth := &authState{}
+
 	var root = &Root{
 		BaseURL:  baseurl,
 		Username: username,
 		Password: password,
+		auth:     auth,
 	}
 
 	err := root.load()
@@ -526,6 +554,7 @@ func LoadServices(baseurl string, username string, password string, verifyTls bo
 		BaseURL:  baseurl,
 		Username: username,
 		Password: password,
+		auth:     auth,
 	}
 
 	err = rootTr64.loadTr64()

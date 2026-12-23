@@ -591,10 +591,10 @@ func (fc *FritzboxCollector) reportLuaMetric(ch chan<- prometheus.Metric, lm *Lu
 	}
 }
 
-func test() {
+func test() error {
 	root, err := upnp.LoadServices(*flagGatewayURL, *flagUsername, *flagPassword, *flagGatewayVerifyTLS)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("cannot load services: %w", err)
 	}
 
 	var newEntry = false
@@ -666,39 +666,47 @@ func test() {
 	if *flagJSONOut != "" {
 		err := os.WriteFile(*flagJSONOut, json.Bytes(), 0644)
 		if err != nil {
-			logrus.Warnf("Failed writing JSON file '%s': %s\n", *flagJSONOut, err.Error())
+			return fmt.Errorf("failed writing JSON file: %w", err)
 		}
 	}
+
+	return nil
 }
 
-func testLua() {
+func testLua() error {
 
 	jsonData, err := os.ReadFile("luaTest.json")
 	if err != nil {
-		logrus.Error("Can not read luaTest.json: ", err)
-		return
+		return fmt.Errorf("can not read luaTest.json: %w", err)
 	}
 
 	var luaTests []LuaTest
 	err = json.Unmarshal(jsonData, &luaTests)
 	if err != nil {
-		logrus.Error("Can not parse luaTest JSON: ", err)
-		return
+		return fmt.Errorf("can not parse luaTest JSON: %w", err)
 	}
 
 	// create session struct and init params
 	luaSession := lua.LuaSession{BaseURL: *flagGatewayLuaURL, Username: *flagUsername, Password: *flagPassword, ApiVer: *flagSessionApi}
 
+	failed := 0
 	for _, test := range luaTests {
 		page := lua.LuaPage{Path: test.Path, Params: test.Params}
 		pageData, err := luaSession.LoadData(page)
 
 		if err != nil {
 			logrus.Errorf("Testing %s (%s) failed: %s", test.Path, test.Params, err.Error())
+			failed++
 		} else {
 			logrus.Infof("Testing %s (%s) successful: %s", test.Path, test.Params, string(pageData))
 		}
 	}
+
+	if failed > 0 {
+		return fmt.Errorf("%d of %d lua tests failed", failed, len(luaTests))
+	}
+
+	return nil
 }
 
 func getValueType(vt string) prometheus.ValueType {
@@ -716,6 +724,15 @@ func getValueType(vt string) prometheus.ValueType {
 
 func main() {
 	flag.Parse()
+
+	if err := run(); err != nil {
+		logrus.Error(err)
+		os.Exit(1)
+	}
+}
+
+// run the mode selected by the flags, any returned error is fatal
+func run() error {
 	level, e := logrus.ParseLevel(*flagLogLevel)
 	if e != nil {
 		logrus.Warnf("Can not parse log level: %s use INFO", e)
@@ -725,8 +742,7 @@ func main() {
 
 	u, err := url.Parse(*flagGatewayURL)
 	if err != nil {
-		logrus.Errorf("invalid URL: %s", err.Error())
-		return
+		return fmt.Errorf("invalid URL: %w", err)
 	}
 
 	// I have tested authentication against both hostname and ipv4 ip.
@@ -735,16 +751,14 @@ func main() {
 	//
 	// Here we try to figure out what ipv4 resolves to fritz.box
 	lu, err := url.Parse(*flagGatewayLuaURL)
-	if err != nil && *flagLuaTest {
-		logrus.Errorf("invalid LUA URL: %s", err.Error())
-		return
+	if err != nil {
+		return fmt.Errorf("invalid LUA URL: %w", err)
 	}
 	luahost := lu.Hostname()
 	if strings.Contains(luahost, "fritz.box") {
 		ips, err := net.LookupIP("fritz.box")
 		if err != nil {
-			logrus.Errorf("could not lookup fritz.box: %s", err.Error())
-			return
+			return fmt.Errorf("could not lookup fritz.box: %w", err)
 		}
 		for _, ip := range ips {
 			if ip.To4() != nil {
@@ -756,26 +770,22 @@ func main() {
 	*flagGatewayLuaURL = fmt.Sprintf("%s://%s", lu.Scheme, luahost)
 
 	if *flagTest {
-		test()
-		return
+		return test()
 	}
 
 	if *flagLuaTest {
-		testLua()
-		return
+		return testLua()
 	}
 
 	// read metrics
 	jsonData, err := os.ReadFile(*flagMetricsFile)
 	if err != nil {
-		logrus.Errorf("error reading metric file: %s", err.Error())
-		return
+		return fmt.Errorf("error reading metric file: %w", err)
 	}
 
 	err = json.Unmarshal(jsonData, &metrics)
 	if err != nil {
-		logrus.Errorf("error parsing JSON: %s", err.Error())
-		return
+		return fmt.Errorf("error parsing JSON: %w", err)
 	}
 
 	// create a map for caching results
@@ -786,15 +796,13 @@ func main() {
 	if !*flagDisableLua {
 		jsonData, err := os.ReadFile(*flagLuaMetricsFile)
 		if err != nil {
-			logrus.Error("error reading lua metric file:", err)
-			return
+			return fmt.Errorf("error reading lua metric file: %w", err)
 		}
 
 		var lmf *LuaMetricsFile
 		err = json.Unmarshal(jsonData, &lmf)
 		if err != nil {
-			logrus.Error("error parsing lua JSON:", err)
-			return
+			return fmt.Errorf("error parsing lua JSON: %w", err)
 		}
 
 		// create a map for caching results
@@ -806,8 +814,7 @@ func main() {
 			regex, err := regexp.Compile(ren.MatchRegex)
 
 			if err != nil {
-				logrus.Error("error compiling lua rename regex:", err)
-				return
+				return fmt.Errorf("error compiling lua rename regex: %w", err)
 			}
 
 			lblRen = append(lblRen, lua.LabelRename{Pattern: *regex, Name: ren.RenameLabel})
@@ -913,9 +920,13 @@ func main() {
 		request := http.Request{}
 		promhttp.Handler().ServeHTTP(&writer, &request)
 
+		if writer.statusCode != 0 && writer.statusCode != http.StatusOK {
+			return fmt.Errorf("collecting metrics failed with status %d: %s", writer.statusCode, writer.String())
+		}
+
 		logrus.Infof("Response:\n\n%s", writer.String())
 
-		return
+		return nil
 	}
 
 	go collector.LoadServices()
@@ -938,5 +949,5 @@ func main() {
 	http.HandleFunc("/live", collector.LivenessHandler)
 	logrus.Infof("liveness check available at http://%s/live", *flagAddr)
 
-	logrus.Error(http.ListenAndServe(*flagAddr, nil))
+	return http.ListenAndServe(*flagAddr, nil)
 }
