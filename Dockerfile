@@ -14,7 +14,7 @@ RUN mkdir /app \
     && cp metrics.json metrics-lua.json /app/
 
 # Runtime Image
-FROM alpine:3.25 as runtime-image
+FROM alpine:3.25 AS runtime-image
 
 ARG REPO=sberk42/fritzbox_exporter
 
@@ -37,5 +37,6 @@ COPY --chown=fritzbox:fritzbox --from=builder /app /app
 
 EXPOSE 9042
 
-ENTRYPOINT [ "sh", "-c", "/app/fritzbox_exporter" ]
-CMD [ "-username", "${USERNAME}", "-password", "${PASSWORD}", "-gateway-url", "${GATEWAY_URL}", "-gateway-luaurl", "${GATEWAY_LUAURL}", "-listen-address", "${LISTEN_ADDRESS}" ]
+USER fritzbox
+
+ENTRYPOINT [ "/bin/sh", "-c", "exec /app/fritzbox_exporter -username \"$USERNAME\" -password \"$PASSWORD\" -gateway-url \"$GATEWAY_URL\" -gateway-luaurl \"$GATEWAY_LUAURL\" -listen-address \"$LISTEN_ADDRESS\" \"$@\"", "--" ]
