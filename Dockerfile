@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Build Image
-FROM golang:1.26.10-alpine3.23 AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /src
 
@@ -14,7 +14,7 @@ RUN mkdir /app \
     && cp metrics.json metrics-lua.json /app/
 
 # Runtime Image
-FROM alpine:3.23 as runtime-image
+FROM alpine:3.25 as runtime-image
 
 ARG REPO=sberk42/fritzbox_exporter
 
