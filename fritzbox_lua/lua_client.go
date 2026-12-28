@@ -30,12 +30,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/crypto/pbkdf2"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
+
+	"github.com/sberk42/fritzbox_exporter/internal/login"
 )
+
+// SID returned by the FRITZ!Box if there is no valid session
+const invalidSID = "0000000000000000"
 
 // SessionInfo XML from login_sid.lua
 type SessionInfo struct {
@@ -54,6 +60,8 @@ type LuaSession struct {
 	ApiVer      string
 	Client      http.Client
 	SessionInfo SessionInfo
+
+	loginBackoff login.Backoff
 }
 
 // LuaPage identified by path and params
@@ -127,10 +135,12 @@ func (lua *LuaSession) doLogin(req *http.Request) error {
 		return fmt.Errorf("error decoding SessionInfo: %s", err.Error())
 	}
 
-	if lua.SessionInfo.BlockTime > 0 {
-		return fmt.Errorf("too many failed logins, login blocked for %d seconds", lua.SessionInfo.BlockTime)
-	}
 	return nil
+}
+
+// blockTime time the FRITZ!Box refuses further logins
+func (si *SessionInfo) blockTime() time.Duration {
+	return time.Duration(si.BlockTime) * time.Second
 }
 
 func (lua *LuaSession) initLogin() error {
@@ -142,7 +152,7 @@ func (lua *LuaSession) initLogin() error {
 		version = "?version=2"
 	}
 
-	resp, err := http.Get(fmt.Sprintf("%s/login_sid.lua%s", lua.BaseURL, version))
+	resp, err := lua.Client.Get(fmt.Sprintf("%s/login_sid.lua%s", lua.BaseURL, version))
 	if err != nil {
 		return fmt.Errorf("error calling login_sid.lua: %s", err.Error())
 	}
@@ -155,7 +165,9 @@ func (lua *LuaSession) initLogin() error {
 	}
 
 	if lua.SessionInfo.BlockTime > 0 {
-		return fmt.Errorf("too many failed logins, login blocked for %d seconds", lua.SessionInfo.BlockTime)
+		err = fmt.Errorf("too many failed logins, login blocked for %d seconds", lua.SessionInfo.BlockTime)
+		lua.loginBackoff.Blocked(err, lua.SessionInfo.blockTime())
+		return err
 	}
 	return nil
 }
@@ -170,15 +182,20 @@ func (lmvDef *LuaMetricValueDefinition) createValue(name string, value float64) 
 	return lmv
 }
 
-// Login perform loing and get SID
+// Login perform login and get SID, fails without contacting the FRITZ!Box while logins are paused
 func (lua *LuaSession) Login() error {
-	err := lua.initLogin()
+	err := lua.loginBackoff.Check()
+	if err != nil {
+		return err
+	}
+
+	err = lua.initLogin()
 	if err != nil {
 		return err
 	}
 
 	challenge := lua.SessionInfo.Challenge
-	if lua.SessionInfo.SID == "0000000000000000" && challenge != "" {
+	if lua.SessionInfo.SID == invalidSID && challenge != "" {
 		switch lua.ApiVer {
 		case "v1":
 			// no SID, but challenge so calc response
@@ -198,10 +215,13 @@ func (lua *LuaSession) Login() error {
 	}
 
 	sid := lua.SessionInfo.SID
-	if sid == "0000000000000000" || sid == "" {
-		return errors.New("LUA login failed - no SID received - check username and password")
+	if sid == invalidSID || sid == "" {
+		err = errors.New("LUA login failed - no SID received - check username and password")
+		lua.loginBackoff.Rejected(err, lua.SessionInfo.blockTime())
+		return err
 	}
 
+	lua.loginBackoff.Accepted()
 	lua.SID = sid
 
 	return nil
@@ -244,9 +264,9 @@ func (lua *LuaSession) LoadData(page LuaPage) ([]byte, error) {
 		}
 
 		if method == "POST" {
-			resp, err = http.Post(dataURL, "application/x-www-form-urlencoded", bytes.NewBuffer([]byte(params)))
+			resp, err = lua.Client.Post(dataURL, "application/x-www-form-urlencoded", bytes.NewBuffer([]byte(params)))
 		} else if method == "GET" {
-			resp, err = http.Get(dataURL + "?" + params)
+			resp, err = lua.Client.Get(dataURL + "?" + params)
 		} else {
 			err = fmt.Errorf("method %s is unsupported in path %s", method, page.Path)
 		}

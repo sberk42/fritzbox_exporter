@@ -116,6 +116,14 @@ The password (needed for metrics from TR-064 API) can be passed over environment
 read -rs PASSWORD && export PASSWORD && ./fritzbox_exporter -username <user> -test; unset PASSWORD
 ```
 
+### Exit code
+
+The exporter exits with code 1 on any fatal error (e.g. invalid configuration, listen address in use, failed `-testLua` calls), so service managers can detect it and restart the exporter.
+
+### Failed logins
+
+The FRITZ!Box blocks logins after failed attempts. If username or password are rejected, the exporter therefore pauses logins for one minute, doubling with every further rejection up to one hour, or longer if the FRITZ!Box asks for it. Metrics that need no login are still collected. To retry immediately, restart the exporter.
+
 ## Exported metrics
 
 start exporter and run
